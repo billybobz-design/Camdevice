@@ -1,0 +1,45 @@
+name: Publish macOS DMG
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/macos-dmg.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Camdevice/Camdevice.xcodeproj -target Camdevice \
+            -configuration Release -sdk macosx SYMROOT="$RUNNER_TEMP/camdevice-build" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/camdevice-build/Release/Camdevice.app"
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Camdevice"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          mkdir "$RUNNER_TEMP/camdevice-dmg"
+          ditto "$app" "$RUNNER_TEMP/camdevice-dmg/Camdevice.app"
+          ln -s /Applications "$RUNNER_TEMP/camdevice-dmg/Applications"
+          dmg="$RUNNER_TEMP/Camdevice-$version-macOS-universal.dmg"
+          hdiutil create -volname Camdevice -srcfolder "$RUNNER_TEMP/camdevice-dmg" -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          printf 'CAMDEVICE_VERSION=%s\nCAMDEVICE_DMG=%s\n' "$version" "$dmg" >> "$GITHUB_ENV"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "v$CAMDEVICE_VERSION" "$CAMDEVICE_DMG" \
+            --target "$GITHUB_SHA" --title "Camdevice $CAMDEVICE_VERSION" \
+            --notes "Universal macOS build for Apple silicon and Intel. Requires macOS 14 or later. The app is ad-hoc signed and is not Apple-notarized."
